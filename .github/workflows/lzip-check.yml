@@ -43,3 +43,13 @@ jobs:
       - name: Full test suite
         if: always() && matrix.source == 'fix'
         run: dotnet test --project tests/SharpCompress.Test/SharpCompress.Test.csproj -c Release -f net10.0
+  net48:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - name: New tests on net48
+        run: dotnet test --project tests/SharpCompress.Test/SharpCompress.Test.csproj -c Release -f net48 --filter-class "*LZipMemberTests" --filter-class "*TarMultiMemberLZipTests" --filter-class "*EntryStreamFaultTests" --filter-class "*RemainingCrcExtractionTests"
