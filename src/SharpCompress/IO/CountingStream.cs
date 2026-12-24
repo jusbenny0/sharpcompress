@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
+using SharpCompress.Common;
 
 namespace SharpCompress.IO;
 
@@ -11,12 +12,16 @@ namespace SharpCompress.IO;
 internal partial class CountingStream : Stream
 {
     private readonly Stream _stream;
+    private readonly bool _throwAtEnd;
     private long _bytesRead;
     private long _bytesWritten;
 
-    public CountingStream(Stream stream)
+    /// <param name="stream">The stream to wrap.</param>
+    /// <param name="throwAtEnd">Whether a read at the end of the stream throws.</param>
+    public CountingStream(Stream stream, bool throwAtEnd = false)
     {
         _stream = stream ?? throw new ArgumentNullException(nameof(stream));
+        _throwAtEnd = throwAtEnd;
     }
 
     internal Stream WrappedStream => _stream;
@@ -56,6 +61,10 @@ internal partial class CountingStream : Stream
         {
             _bytesRead++;
         }
+        else
+        {
+            CheckEnd(1);
+        }
 
         return value;
     }
@@ -93,6 +102,10 @@ internal partial class CountingStream : Stream
         var read = await _stream
             .ReadAsync(buffer, offset, count, cancellationToken)
             .ConfigureAwait(false);
+        if (read == 0)
+        {
+            CheckEnd(count);
+        }
         _bytesRead += read;
         return read;
     }
@@ -105,6 +118,10 @@ internal partial class CountingStream : Stream
     )
     {
         var read = await _stream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+        if (read == 0)
+        {
+            CheckEnd(buffer.Length);
+        }
         _bytesRead += read;
         return read;
     }
@@ -118,6 +135,14 @@ internal partial class CountingStream : Stream
         _bytesWritten += buffer.Length;
     }
 #endif
+
+    private void CheckEnd(int count)
+    {
+        if (_throwAtEnd && count > 0)
+        {
+            throw new IncompleteArchiveException("Unexpected end of stream.");
+        }
+    }
 
     protected override void Dispose(bool disposing)
     {

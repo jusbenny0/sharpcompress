@@ -537,8 +537,15 @@ public partial class LzmaStream : Stream, IStreamStack, IAsyncDisposable, IFault
         }
 
         var value = _outWindow.ReadByte();
-        _position++;
-        _availableBytes--;
+        if (value >= 0)
+        {
+            _position++;
+            _availableBytes--;
+        }
+        else if (_availableBytes > 0)
+        {
+            throw new DataErrorException();
+        }
 
         if (_availableBytes == 0 && !_uncompressedChunk)
         {
@@ -572,7 +579,8 @@ public partial class LzmaStream : Stream, IStreamStack, IAsyncDisposable, IFault
             }
         }
 
-        return value;
+        // An end marker without output leaves only the end-of-stream checks.
+        return value >= 0 ? value : ReadByteCore();
     }
 
     private void EnsureReadMode(ReadMode readMode)

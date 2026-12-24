@@ -179,10 +179,18 @@ public sealed partial class LZipStream
         CancellationToken cancellationToken
     )
     {
-        var read = await _stream
-            .ReadAsync(buffer, offset, count, cancellationToken)
-            .ConfigureAwait(false);
-        UpdateAndValidateAtEof(buffer.AsSpan(offset, read), read);
+        int read;
+        do
+        {
+            read = await _stream
+                .ReadAsync(buffer, offset, count, cancellationToken)
+                .ConfigureAwait(false);
+        } while (
+            read == 0
+            && count > 0
+            && await MoveToNextMemberAsync(cancellationToken).ConfigureAwait(false)
+        );
+        UpdateChecksum(buffer.AsSpan(offset, read));
         return read;
     }
 
@@ -192,11 +200,65 @@ public sealed partial class LZipStream
         CancellationToken cancellationToken
     )
     {
-        var read = await _stream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
-        UpdateAndValidateAtEof(buffer.Span[..read], read);
+        int read;
+        do
+        {
+            read = await _stream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+        } while (
+            read == 0
+            && !buffer.IsEmpty
+            && await MoveToNextMemberAsync(cancellationToken).ConfigureAwait(false)
+        );
+        UpdateChecksum(buffer.Span[..read]);
         return read;
     }
 #endif
+
+    /// <summary>
+    /// Asynchronously reads the trailer of the current member and starts the next one, if there is one.
+    /// </summary>
+    private async ValueTask<bool> MoveToNextMemberAsync(CancellationToken cancellationToken)
+    {
+        if (!BeginMemberEnd())
+        {
+            return false;
+        }
+
+        var buffer = new byte[TrailerSize];
+        var input = _countingReadableSubStream.NotNull();
+        var compressedSize = input.BytesRead;
+        await input.ReadFullyAsync(buffer, cancellationToken).ConfigureAwait(false);
+        ValidateTrailer(buffer, compressedSize);
+
+        var stream = _originalStream.NotNull();
+        var headerLength = 0;
+        int read;
+        do
+        {
+            read = await stream
+                .ReadAsync(buffer, headerLength, HeaderSize - headerLength, cancellationToken)
+                .ConfigureAwait(false);
+            headerLength += read;
+        } while (read > 0 && headerLength < HeaderSize);
+
+        var hasNextMember = TryReadNextHeader(buffer.AsSpan(0, headerLength), out var dSize);
+        if (hasNextMember)
+        {
+            await ((LzmaStream)_stream).DisposeAsync().ConfigureAwait(false);
+            _countingReadableSubStream = CreateMemberInput();
+            _stream = await LzmaStream
+                .CreateAsync(
+                    GetProperties(dSize),
+                    _countingReadableSubStream,
+                    inputSize: -1,
+                    outputSize: -1,
+                    leaveOpen: _leaveOpen
+                )
+                .ConfigureAwait(false);
+        }
+        CompleteMemberEnd(hasNextMember, headerLength);
+        return hasNextMember;
+    }
 
     /// <summary>
     /// Asynchronously writes bytes from a buffer to the current stream.

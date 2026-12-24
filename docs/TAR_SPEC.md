@@ -118,7 +118,7 @@ Reader behavior:
 - `BZip2` (all concatenated streams of the file, for example from `pbzip2`)
 - `GZip`
 - `ZStandard`
-- `LZip`
+- `LZip` (all members of the file, for example from `plzip` or `tarlz`)
 - `Xz`
 - `Lzw`
 
