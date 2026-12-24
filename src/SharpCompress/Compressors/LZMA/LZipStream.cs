@@ -24,15 +24,12 @@ public sealed partial class LZipStream : Stream, IFinishable
     private readonly CountingStream? _countingWritableSubStream;
     private readonly CountingStream? _countingReadableSubStream;
     private readonly uint[]? _crc32Table;
-    private readonly ulong? _expectedDataSize;
-    private readonly ulong? _expectedMemberSize;
     private readonly bool _skipTrailerValidation;
     private bool _disposed;
     private bool _finished;
     private bool _trailerValidated;
     private uint _seed = Crc32Stream.DEFAULT_SEED;
     private ulong _readCount;
-    private readonly long _memberStartPosition;
     private readonly long _compressedDataStartPosition;
 
     private long _writeCount;
@@ -48,40 +45,24 @@ public sealed partial class LZipStream : Stream, IFinishable
         if (mode == CompressionMode.Decompress)
         {
             _skipTrailerValidation = stream is SharpCompressStream;
-            _memberStartPosition = stream.CanSeek ? stream.Position : 0;
             var dSize = ValidateAndReadSize(stream);
             if (dSize == 0)
             {
                 throw new InvalidFormatException("Not an LZip stream");
             }
             var properties = GetProperties(dSize);
-            var trailerStream = GetSeekableTrailerStream(stream);
-            if (trailerStream is not null)
-            {
-                var position = trailerStream.Position;
-                trailerStream.Position = trailerStream.Length - 16;
-                Span<byte> sizeTrailer = stackalloc byte[16];
-                trailerStream.ReadFully(sizeTrailer);
-                _expectedDataSize = BinaryPrimitives.ReadUInt64LittleEndian(sizeTrailer);
-                _expectedMemberSize = BinaryPrimitives.ReadUInt64LittleEndian(sizeTrailer[8..]);
-                if (_expectedDataSize > long.MaxValue)
-                {
-                    throw new InvalidFormatException("LZip data size is too large.");
-                }
-                trailerStream.Position = position;
-            }
             _compressedDataStartPosition = stream.CanSeek ? stream.Position : 0;
             _countingReadableSubStream = new CountingStream(
                 SharpCompressStream.CreateNonDisposing(stream)
             );
             _crc32Table = Crc32Stream.InitializeTable(Crc32Stream.DEFAULT_POLYNOMIAL);
+            // Each LZip member ends with an LZMA end-of-stream marker; do not peek at
+            // stream.Length, which belongs to the last member in concatenated streams.
             _stream = LzmaStream.Create(
                 properties,
                 _countingReadableSubStream,
                 inputSize: -1,
-                outputSize: _expectedDataSize.HasValue
-                    ? checked((long)_expectedDataSize.Value)
-                    : -1,
+                outputSize: -1,
                 leaveOpen: leaveOpen
             );
         }
@@ -316,39 +297,6 @@ public sealed partial class LZipStream : Stream, IFinishable
             (byte)((dictionarySize >> 24) & 0xff),
         ];
 
-    private static Stream? GetSeekableTrailerStream(Stream stream)
-    {
-        while (stream is SharpCompressStream { IsPassthrough: true } sharpCompressStream)
-        {
-            stream = sharpCompressStream.BaseStream();
-        }
-
-        if (stream is SeekableSharpCompressStream seekableSharpCompressStream)
-        {
-            stream = seekableSharpCompressStream.BaseStream();
-        }
-
-        return stream is SharpCompressStream ? null
-            : stream.CanSeek ? stream
-            : null;
-    }
-
-    private static Stream? GetPhysicalSeekableStream(Stream stream)
-    {
-        while (stream is SharpCompressStream sharpCompressStream)
-        {
-            var baseStream = sharpCompressStream.BaseStream();
-            if (ReferenceEquals(baseStream, stream) || !baseStream.CanSeek)
-            {
-                break;
-            }
-
-            stream = baseStream;
-        }
-
-        return stream.CanSeek ? stream : null;
-    }
-
     private static bool IsProbeWrapper(Stream stream) =>
         stream is SharpCompressStream { IsPassthrough: true } sharpCompressStream
         && sharpCompressStream.BaseStream() is SharpCompressStream { IsPassthrough: false };
@@ -385,32 +333,17 @@ public sealed partial class LZipStream : Stream, IFinishable
         _trailerValidated = true;
 
         var countingStream = _countingReadableSubStream.NotNull();
-        ulong? compressedDataSize = null;
+        var compressedDataSize = _stream is LzmaStream lzmaStream
+            ? (ulong)lzmaStream.CompressedBytesRead
+            : (ulong)countingStream.BytesRead;
         Span<byte> trailer = stackalloc byte[20];
-        if (_expectedMemberSize.HasValue && countingStream.CanSeek)
+        if (countingStream.CanSeek)
         {
-            compressedDataSize = _expectedMemberSize.Value - 26;
-            countingStream.Position = _compressedDataStartPosition + (long)compressedDataSize.Value;
-            countingStream.ReadFully(trailer);
+            countingStream.Position = _compressedDataStartPosition + (long)compressedDataSize;
         }
-        else if (GetPhysicalSeekableStream(countingStream.WrappedStream) is { } trailerStream)
+        if (!countingStream.ReadFully(trailer))
         {
-            var position = trailerStream.Position;
-            trailerStream.Position = trailerStream.Length - 20;
-            trailerStream.ReadFully(trailer);
-            trailerStream.Position = position;
-        }
-        else
-        {
-            compressedDataSize = _stream is LzmaStream lzmaStream
-                ? (ulong)lzmaStream.CompressedBytesRead
-                : (ulong)countingStream.BytesRead;
-            if (countingStream.CanSeek)
-            {
-                countingStream.Position =
-                    _compressedDataStartPosition + (long)compressedDataSize.Value;
-            }
-            countingStream.ReadFully(trailer);
+            throw new IncompleteArchiveException("Unexpected end of LZip trailer.");
         }
 
         var expectedCrc = BinaryPrimitives.ReadUInt32LittleEndian(trailer);
@@ -432,8 +365,7 @@ public sealed partial class LZipStream : Stream, IFinishable
             );
         }
 
-        var actualMemberSize = compressedDataSize ?? expectedMemberSize - 26;
-        actualMemberSize += 26;
+        var actualMemberSize = compressedDataSize + 26;
         if (actualMemberSize != expectedMemberSize)
         {
             throw new InvalidFormatException(
