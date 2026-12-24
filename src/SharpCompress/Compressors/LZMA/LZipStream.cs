@@ -28,7 +28,6 @@ public sealed partial class LZipStream : Stream, IFinishable
     private bool _disposed;
     private bool _finished;
     private bool _endReached;
-    private bool _memberEndFailed;
     private uint _seed = Crc32Stream.DEFAULT_SEED;
     private ulong _readCount;
 
@@ -321,7 +320,7 @@ public sealed partial class LZipStream : Stream, IFinishable
     /// </summary>
     private bool MoveToNextMember()
     {
-        if (!BeginMemberEnd())
+        if (_endReached || Mode != CompressionMode.Decompress)
         {
             return false;
         }
@@ -333,103 +332,61 @@ public sealed partial class LZipStream : Stream, IFinishable
         ValidateTrailer(buffer, compressedSize);
 
         var stream = _originalStream.NotNull();
-        var headerLength = 0;
+        var length = 0;
         int read;
-        do
+        while (
+            length < HeaderSize && (read = stream.Read(buffer, length, HeaderSize - length)) > 0
+        )
         {
-            read = stream.Read(buffer, headerLength, HeaderSize - headerLength);
-            headerLength += read;
-        } while (read > 0 && headerLength < HeaderSize);
-
-        var hasNextMember = TryReadNextHeader(buffer.AsSpan(0, headerLength), out var dSize);
-        if (hasNextMember)
-        {
-            _stream.Dispose();
-            _countingReadableSubStream = CreateMemberInput();
-            _stream = LzmaStream.Create(
-                GetProperties(dSize),
-                _countingReadableSubStream,
-                leaveOpen: _leaveOpen
-            );
+            length += read;
         }
-        CompleteMemberEnd(hasNextMember, headerLength);
-        return hasNextMember;
-    }
 
-    private bool BeginMemberEnd()
-    {
-        if (_endReached || Mode != CompressionMode.Decompress)
+        var dSize = CheckNextHeader(buffer.AsSpan(0, length));
+        if (dSize == 0)
         {
             return false;
         }
-        if (_memberEndFailed)
-        {
-            throw new InvalidOperationException(
-                "The LZip stream cannot resume after a failed read."
-            );
-        }
-
-        // Stays set when reading the trailer or the next header throws.
-        _memberEndFailed = true;
+        _stream.Dispose();
+        _countingReadableSubStream = CreateMemberInput();
+        _stream = LzmaStream.Create(GetProperties(dSize), _countingReadableSubStream);
         return true;
-    }
-
-    private void CompleteMemberEnd(bool hasNextMember, int headerLength)
-    {
-        if (hasNextMember)
-        {
-            _seed = Crc32Stream.DEFAULT_SEED;
-            _readCount = 0;
-        }
-        else
-        {
-            _endReached = true;
-            var stream = _originalStream.NotNull();
-            if (headerLength > 0 && stream.CanSeek)
-            {
-                // Leave the stream right after the last member.
-                stream.Position -= headerLength;
-            }
-        }
-        _memberEndFailed = false;
     }
 
     /// <summary>
-    /// Checks the bytes after a member. Like lzip, ignores trailing data unless it looks like
-    /// a truncated or corrupt member header.
+    /// Returns the dictionary size of the next member, or 0 when the last member was read.
+    /// Like lzip, ignores trailing data unless it looks like a corrupt header.
     /// </summary>
-    private static bool TryReadNextHeader(ReadOnlySpan<byte> header, out int dictionarySize)
+    private int CheckNextHeader(ReadOnlySpan<byte> header)
     {
-        dictionarySize = 0;
-        var magicLength = Math.Min(header.Length, 4);
         var matches = 0;
-        for (var i = 0; i < magicLength; i++)
+        for (var i = 0; i < Math.Min(header.Length, 4); i++)
         {
-            if (header[i] == headerBytes[i])
-            {
-                matches++;
-            }
+            matches += header[i] == headerBytes[i] ? 1 : 0;
         }
 
-        if (header.Length < HeaderSize)
-        {
-            if (matches > 0 && matches == magicLength)
-            {
-                throw new IncompleteArchiveException("Unexpected end of LZip member header.");
-            }
-            return false;
-        }
         if (matches < 2)
         {
-            return false;
+            _endReached = true;
+            var stream = _originalStream.NotNull();
+            if (stream.CanSeek)
+            {
+                // Leave the stream right after the last member.
+                stream.Position -= header.Length;
+            }
+            return 0;
         }
 
-        dictionarySize = matches == 4 && header[4] == 1 ? DecodeDictionarySize(header[5]) : 0;
-        if (dictionarySize == 0)
+        var dSize =
+            matches == 4 && header.Length == HeaderSize && header[4] == 1
+                ? DecodeDictionarySize(header[5])
+                : 0;
+        if (dSize == 0)
         {
             throw new InvalidFormatException("Corrupt LZip member header.");
         }
-        return true;
+        _seed = Crc32Stream.DEFAULT_SEED;
+        _readCount = 0;
+        return dSize;
     }
 
     private void ValidateTrailer(ReadOnlySpan<byte> trailer, long compressedSize)

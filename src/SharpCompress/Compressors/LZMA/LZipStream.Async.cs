@@ -219,7 +219,7 @@ public sealed partial class LZipStream
     /// </summary>
     private async ValueTask<bool> MoveToNextMemberAsync(CancellationToken cancellationToken)
     {
-        if (!BeginMemberEnd())
+        if (_endReached || Mode != CompressionMode.Decompress)
         {
             return false;
         }
@@ -231,33 +231,31 @@ public sealed partial class LZipStream
         ValidateTrailer(buffer, compressedSize);
 
         var stream = _originalStream.NotNull();
-        var headerLength = 0;
+        var length = 0;
         int read;
-        do
+        while (
+            length < HeaderSize
+            && (
+                read = await stream
+                    .ReadAsync(buffer, length, HeaderSize - length, cancellationToken)
+                    .ConfigureAwait(false)
+            ) > 0
+        )
         {
-            read = await stream
-                .ReadAsync(buffer, headerLength, HeaderSize - headerLength, cancellationToken)
-                .ConfigureAwait(false);
-            headerLength += read;
-        } while (read > 0 && headerLength < HeaderSize);
-
-        var hasNextMember = TryReadNextHeader(buffer.AsSpan(0, headerLength), out var dSize);
-        if (hasNextMember)
-        {
-            await ((LzmaStream)_stream).DisposeAsync().ConfigureAwait(false);
-            _countingReadableSubStream = CreateMemberInput();
-            _stream = await LzmaStream
-                .CreateAsync(
-                    GetProperties(dSize),
-                    _countingReadableSubStream,
-                    inputSize: -1,
-                    outputSize: -1,
-                    leaveOpen: _leaveOpen
-                )
-                .ConfigureAwait(false);
+            length += read;
         }
-        CompleteMemberEnd(hasNextMember, headerLength);
-        return hasNextMember;
+
+        var dSize = CheckNextHeader(buffer.AsSpan(0, length));
+        if (dSize == 0)
+        {
+            return false;
+        }
+        await ((LzmaStream)_stream).DisposeAsync().ConfigureAwait(false);
+        _countingReadableSubStream = CreateMemberInput();
+        _stream = await LzmaStream
+            .CreateAsync(GetProperties(dSize), _countingReadableSubStream, -1, -1)
+            .ConfigureAwait(false);
+        return true;
     }
 
     /// <summary>
