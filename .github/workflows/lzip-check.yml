@@ -1,0 +1,20 @@
+name: LZip Check
+
+on:
+  push:
+    branches:
+      - 'ci/**'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - name: Run LZipMemberTrailerTests
+        run: dotnet test --project tests/SharpCompress.Test/SharpCompress.Test.csproj -f net10.0 -- --filter-class SharpCompress.Test.Streams.LZipMemberTrailerTests
