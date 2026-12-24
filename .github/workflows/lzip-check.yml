@@ -1,0 +1,45 @@
+name: LZip Verify
+on:
+  push:
+    branches: ['ci/lzip-members-*']
+permissions:
+  contents: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        source: [fix, master]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - name: Use the library of master
+        if: matrix.source == 'master'
+        run: git checkout 4090c8cd -- src
+      - name: Formatting
+        if: matrix.source == 'fix'
+        run: |
+          dotnet tool restore
+          dotnet csharpier format src/SharpCompress/Compressors/LZMA src/SharpCompress/IO tests/SharpCompress.Test/Streams/LZipMemberTests.cs tests/SharpCompress.Test/Tar/TarMultiMemberLZipTests.cs
+          git diff --exit-code
+      - name: Build library
+        if: always()
+        run: dotnet build src/SharpCompress/SharpCompress.csproj -c Release ${{ matrix.source == 'master' && '-f net10.0' || '' }}
+      - name: Files from lzip, plzip and tarlz
+        if: always()
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq lzip plzip tarlz >/dev/null
+          bash .ci-lzip/files.sh
+          dotnet run --project .ci-lzip/h.csproj -c Release -- /tmp/lz "$(tar -tf /tmp/a.tar | grep -vc '/$')"
+      - name: New tests, except truncated input
+        if: always()
+        run: dotnet test --project tests/SharpCompress.Test/SharpCompress.Test.csproj -c Release -f net10.0 --filter-class "*LZipMemberTests" --filter-class "*TarMultiMemberLZipTests" --filter-not-method "*Truncated*"
+      - name: Full test suite
+        if: always() && matrix.source == 'fix'
+        run: dotnet test --project tests/SharpCompress.Test/SharpCompress.Test.csproj -c Release -f net10.0
