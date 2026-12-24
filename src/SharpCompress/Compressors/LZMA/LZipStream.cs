@@ -334,9 +334,7 @@ public sealed partial class LZipStream : Stream, IFinishable
         var stream = _originalStream.NotNull();
         var length = 0;
         int read;
-        while (
-            length < HeaderSize && (read = stream.Read(buffer, length, HeaderSize - length)) > 0
-        )
+        while (length < HeaderSize && (read = stream.Read(buffer, length, HeaderSize - length)) > 0)
         {
             length += read;
         }

@@ -124,7 +124,10 @@ public class LZipMemberTests : TestBase
     [InlineData(5)]
     public async Task LZip_Throws_On_Truncated_Header_Of_Next_Member(int length)
     {
-        var members = Concat(Compress(CreateData(300)), Compress(CreateData(200)).Take(length).ToArray());
+        var members = Concat(
+            Compress(CreateData(300)),
+            Compress(CreateData(200)).Take(length).ToArray()
+        );
         foreach (var useAsync in new[] { false, true })
         {
             using var input = new MemoryStream(members);
