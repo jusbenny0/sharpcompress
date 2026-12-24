@@ -1,0 +1,26 @@
+name: LZip Verify
+
+on:
+  push:
+    branches:
+      - 'ci/**'
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - name: Restore tools and check formatting
+        run: |
+          dotnet tool restore
+          dotnet csharpier check src/SharpCompress/Compressors/LZMA/LZipStream.cs tests/SharpCompress.Test/Streams/LZipMemberTrailerTests.cs
+      - name: Build library for all target frameworks
+        run: dotnet build src/SharpCompress/SharpCompress.csproj -c Release
+      - name: Run full test suite on net10.0
+        run: dotnet test --project tests/SharpCompress.Test/SharpCompress.Test.csproj -c Release -f net10.0
