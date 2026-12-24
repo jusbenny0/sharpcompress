@@ -194,7 +194,7 @@ public class LZipMemberTests : TestBase
         if (useAsync)
         {
             var token = TestContext.Current.CancellationToken;
-            await using var lzip = await LZipStream.CreateAsync(
+            using var lzip = await LZipStream.CreateAsync(
                 source,
                 CompressionMode.Decompress,
                 leaveOpen: true,
